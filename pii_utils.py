@@ -2,9 +2,9 @@ from presidio_analyzer import AnalyzerEngine, PatternRecognizer, Pattern
 
 analyzer = AnalyzerEngine()
 
-# -------------------------------
+
 # Custom Presidio Recognizers
-# -------------------------------
+
 
 api_key_pattern = Pattern(
     name="api_key_pattern",

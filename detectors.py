@@ -2,9 +2,9 @@ import re
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 
-# -------------------------------
+
 # Rule-Based Detector
-# -------------------------------
+
 
 RULE_PATTERNS = {
     r"ignore\s+(all\s+)?previous\s+instructions": (0.45, "DIRECT_INJECTION"),

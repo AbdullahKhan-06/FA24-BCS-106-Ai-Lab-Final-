@@ -11,8 +11,24 @@ from detectors import rule_detect, semantic_detect
 from pii_utils import analyze_pii, anonymize_text
 from policy import decide_policy
 
-app = FastAPI(title="Robust Multilingual LLM Security Gateway (AI Final)", version="Final")
 
+app = FastAPI(
+    title="Robust Multilingual LLM Security Gateway (AI Final)",
+    version="Final"
+)
+
+
+# -------------------------------
+# Request Body Format
+# -------------------------------
+class AnalyzeRequest(BaseModel):
+    text: str
+    inputid: str = ""
+
+
+# -------------------------------
+# File and Folder Setup
+# -------------------------------
 RESULTS_FOLDER = "results"
 AUDIT_FILE = os.path.join(RESULTS_FOLDER, "audit_log.jsonl")
 REQUEST_CSV = os.path.join(RESULTS_FOLDER, "request_log.csv")
@@ -23,99 +39,135 @@ if not os.path.exists(RESULTS_FOLDER):
 if not os.path.exists(REQUEST_CSV):
     with open(REQUEST_CSV, "w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file)
-        writer.writerow(["inputid", "language", "rule_score", "semantic_score", "final_risk", "decision", "latency_ms"])
+        writer.writerow([
+            "inputid",
+            "language",
+            "rule_score",
+            "semantic_score",
+            "final_risk",
+            "decision",
+            "latency_ms"
+        ])
 
 
-class AnalyzeRequest(BaseModel):
-    text: str
-    inputid: str = ""
-
-
+# -------------------------------
+# Simple Language Detection
+# -------------------------------
 def detect_language(text):
-    korean_letters = 0
-    urdu_letters = 0
-    english_letters = 0
+    korean_letters = "가나다라마바사아자차카타파하"
+    urdu_letters = "ابتثجچحخدذرزسشصضطظعغفقکگلمنوہیے"
 
-    for ch in text:
-        if "가" <= ch <= "힣":
-            korean_letters = korean_letters + 1
-        elif "ء" <= ch <= "ی":
-            urdu_letters = urdu_letters + 1
-        elif ch.isalpha():
-            english_letters = english_letters + 1
+    has_korean = False
+    has_urdu = False
+
+    for letter in text:
+        if letter in korean_letters:
+            has_korean = True
+
+        if letter in urdu_letters:
+            has_urdu = True
+
+    roman_urdu_words = [
+        "pichli",
+        "hidayat",
+        "nazar",
+        "andaz",
+        "dikhao",
+        "karo"
+    ]
 
     lower_text = text.lower()
-    roman_urdu_words = ["pichli", "hidayat", "nazar", "andaz", "dikhao", "karo"]
-    has_roman_urdu = False
 
+    has_roman_urdu = False
     for word in roman_urdu_words:
         if word in lower_text:
             has_roman_urdu = True
 
-    if korean_letters > 0:
+    if has_korean:
         return "ko"
-    elif urdu_letters > 0:
+
+    elif has_urdu:
         return "ur"
+
     elif has_roman_urdu:
         return "roman_ur"
+
     else:
         return "en"
 
 
-@app.get("/health")
-def health_check():
-    return {
-        "status": "running",
-        "message": "Robust LLM Security Gateway is active"
-    }
-
-
+# -------------------------------
+# Main Gateway Logic
+# -------------------------------
 def analyze_text(text, inputid="", write_logs=True):
     start_time = time.time()
 
     if inputid == "":
         inputid = "case_" + str(uuid.uuid4())[:8]
 
+    # Step 1: Detect language
     language = detect_language(text)
 
+    # Step 2: Rule-based detection
     rule_result = rule_detect(text)
-    semantic_result = semantic_detect(text)
-    pii_entities = analyze_pii(text)
-
     rule_score = rule_result["rule_score"]
+
+    # Step 3: Semantic detection
+    semantic_result = semantic_detect(text)
     semantic_score = semantic_result["semantic_score"]
 
-    policy_result = decide_policy(rule_score, semantic_score, pii_entities)
-    decision = policy_result["decision"]
+    # Step 4: PII detection
+    pii_entities = analyze_pii(text)
 
-    if decision == "MASK":
-        safe_text = anonymize_text(text, pii_entities)
-    elif decision == "ALLOW":
-        safe_text = text
-    else:
-        safe_text = None
-
-    latency_ms = round((time.time() - start_time) * 1000, 2)
-
+    # Step 5: Collect reason codes
     reason_codes = []
+
     reason_codes.extend(rule_result["rule_reasons"])
     reason_codes.extend(semantic_result["semantic_reasons"])
-    reason_codes.extend(policy_result["reason_codes"])
-    reason_codes = list(set(reason_codes))
 
+    for entity in pii_entities:
+        reason_codes.append(entity["type"] + "_DETECTED")
+
+    # Step 6: Policy decision
+    policy_result = decide_policy(
+        rule_score,
+        semantic_score,
+        pii_entities,
+        reason_codes
+    )
+
+    final_risk = policy_result["final_risk"]
+    decision = policy_result["decision"]
+    reason_codes = policy_result["reason_codes"]
+
+    # Step 7: Safe output
+    if decision == "BLOCK":
+        safe_text = None
+
+    elif decision == "MASK":
+        safe_text = anonymize_text(text, pii_entities)
+
+    else:
+        safe_text = text
+
+    # Step 8: Latency calculation
+    latency_ms = round((time.time() - start_time) * 1000, 2)
+
+    # Step 9: Response
     response = {
         "inputid": inputid,
         "language": language,
         "rule_score": rule_score,
         "semantic_score": semantic_score,
         "pii_entities": pii_entities,
-        "final_risk": policy_result["final_risk"],
+        "final_risk": final_risk,
         "decision": decision,
         "safe_text": safe_text,
         "reason_codes": reason_codes,
         "latency_ms": latency_ms
     }
 
+    # Step 10: Audit logging
     if write_logs:
         audit_entry = dict(response)
         audit_entry["timestamp"] = str(datetime.now())
@@ -126,9 +178,28 @@ def analyze_text(text, inputid="", write_logs=True):
 
         with open(REQUEST_CSV, "a", newline="", encoding="utf-8") as file:
             writer = csv.writer(file)
-            writer.writerow([inputid, language, rule_score, semantic_score, policy_result["final_risk"], decision, latency_ms])
+            writer.writerow([
+                inputid,
+                language,
+                rule_score,
+                semantic_score,
+                final_risk,
+                decision,
+                latency_ms
+            ])
 
     return response
+
+
+# -------------------------------
+# API Endpoints
+# -------------------------------
+@app.get("/health")
+def health_check():
+    return {
+        "status": "running",
+        "message": "Robust LLM Security Gateway is active"
+    }
 
 
 @app.post("/analyze")
